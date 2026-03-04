@@ -559,7 +559,11 @@
             errorContainer.innerHTML = '';
         }
 
-        // Initialize speech recognition
+        // Initialize speech recognition with low-latency configuration
+        let silenceTimer = null;
+        let currentInterimText = '';
+        const SILENCE_THRESHOLD = 800; // ms - reduced from default ~2000ms for faster response
+        
         function initSpeechRecognition() {
             if (!SpeechRecognition) {
                 showError('Speech recognition not supported. Please use Chrome or Edge.');
@@ -570,6 +574,7 @@
             recog.continuous = true;
             recog.interimResults = true;
             recog.lang = 'en-US';
+            recog.maxAlternatives = 1; // Optimize for speed
 
             recog.onstart = () => {
                 isListening = true;
@@ -605,8 +610,15 @@
                     }
                 }
 
+                // Clear any existing silence timer
+                if (silenceTimer) {
+                    clearTimeout(silenceTimer);
+                    silenceTimer = null;
+                }
+
                 // Show interim results
                 if (interimTranscript) {
+                    currentInterimText = interimTranscript;
                     addUserMessage(interimTranscript, true);
                     
                     // Barge-in: stop AI audio if user starts speaking
@@ -614,10 +626,38 @@
                         stopAIAudio();
                         ws.send(JSON.stringify({ type: 'interrupt' }));
                     }
+
+                    // Set timer to send interim text if user pauses
+                    silenceTimer = setTimeout(() => {
+                        if (currentInterimText.trim() && isCallActive) {
+                            // Remove interim message and add final
+                            const interim = transcript.querySelector('.message.user.interim');
+                            if (interim) interim.remove();
+                            
+                            addUserMessage(currentInterimText);
+                            
+                            // Stop listening while AI processes
+                            recog.stop();
+                            
+                            // Send to server
+                            ws.send(JSON.stringify({
+                                type: 'user_speech',
+                                text: currentInterimText
+                            }));
+                            
+                            currentInterimText = '';
+                        }
+                    }, SILENCE_THRESHOLD);
                 }
 
-                // Send final results to server
+                // Send final results to server immediately
                 if (finalTranscript.trim()) {
+                    // Clear the silence timer since we got final result
+                    if (silenceTimer) {
+                        clearTimeout(silenceTimer);
+                        silenceTimer = null;
+                    }
+                    
                     // Remove interim message and add final
                     const interim = transcript.querySelector('.message.user.interim');
                     if (interim) interim.remove();
@@ -632,6 +672,8 @@
                         type: 'user_speech',
                         text: finalTranscript
                     }));
+                    
+                    currentInterimText = '';
                 }
             };
 
